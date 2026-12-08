@@ -370,6 +370,15 @@ elseif (-not $listening) {
         '留意客户端是否提示「服务未安装」'
     )
 }
+elseif ($null -ne $viaProxy -and $viaProxy.Code -eq '000') {
+    $title = '端口在监听，但隧道没建立'
+    $why   = '本地端口能连上，请求却发不出去。客户端通常处于「程序开着、但没连接节点」的状态。'
+    $fix   = @(
+        '在客户端里点「连接」按钮（光打开程序不会自动连）',
+        '确认顶部已选中一个节点',
+        '若点了连接仍无反应，检查客户端是否提示服务未安装 / 需要管理员权限'
+    )
+}
 elseif ($dohFail -eq 3 -and $udpOk -ge 1) {
     $title = 'DoH 被阻断 —— 这就是根因'
     $why   = "三个 DoH 端点全部不可达，但普通 UDP DNS（$udpBest）正常。`n" +
@@ -405,6 +414,7 @@ else {
 $verdictCode = 'unknown'
 if ($title -eq '链路正常')                  { $verdictCode = 'ok' }
 elseif ($title -eq '代理客户端没有真正启动') { $verdictCode = 'proxy_not_running' }
+elseif ($title -like '端口在监听*')          { $verdictCode = 'tunnel_down' }
 elseif ($title -like 'DoH*')                { $verdictCode = 'doh_blocked' }
 elseif ($title -like '上游节点拒绝*')        { $verdictCode = 'upstream_502' }
 elseif ($title -eq '只是地区封锁')           { $verdictCode = 'region_blocked' }

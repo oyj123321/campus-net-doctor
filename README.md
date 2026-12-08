@@ -114,7 +114,8 @@ if ($r.verdict.code -ne 'ok') { Write-Warning $r.verdict.title }
 | code | 含义 |
 |---|---|
 | `ok` | 链路正常 |
-| `proxy_not_running` | 代理端口没监听 |
+| `proxy_not_running` | 代理端口没监听（程序没起来） |
+| `tunnel_down` | 端口在监听，但隧道没建立（程序开着、没点连接） |
 | `doh_blocked` | DoH 被阻断（本工具最有价值的判定） |
 | `upstream_502` | 上游节点拒绝 |
 | `region_blocked` | 只是地区封锁 |
