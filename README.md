@@ -140,7 +140,7 @@ if ($r.verdict.code -ne 'ok') { Write-Warning $r.verdict.title }
 | `401` | ✅ 链路通了，只是请求没带认证 | 无需处理 |
 | `403` + `unsupported_country_region_territory` | 走的是直连，被地区封锁 | 代理没生效 |
 | `502` | 本地代理活着，**上游节点拒绝 / 不可达** | 查 DNS 解析、订阅状态 |
-| `000` | 连代理端口都失败（超时 / 被重置） | 客户端没起来，或隧道没建立 |
+| `000` | 超时 / 连接被重置 / TLS 握手失败 | 端口没监听＝客户端没起来；端口在监听＝隧道没建立（见 `tunnel_down`） |
 
 **`401` 和 `403` 的区别是判断代理是否真正生效最可靠的办法**——`401` 说明请求已经到达目标服务器了。
 
@@ -151,6 +151,7 @@ if ($r.verdict.code -ne 'ok') { Write-Warning $r.verdict.title }
 | **Clash Verge / Verge Rev** | 设置 → 覆写（Override）→ 打开「覆写 DNS」 |
 | **FlClash / 各类套壳** | 设置 → 覆写 → Override Dns |
 | **Clash for Windows** | Settings → 覆写，或直接改 `config.yaml` 的 `dns` 段 |
+| **GlobalFast / FlClash 套壳** | 界面通常没有 Override Dns 开关；需同时检查 `%APPDATA%\GlobalFast\config.yaml` 与 `profiles\*.yaml` |
 | **mihomo 裸配置** | 直接改 `config.yaml` |
 
 改的时候注意三点：
@@ -158,6 +159,24 @@ if ($r.verdict.code -ne 'ok') { Write-Warning $r.verdict.title }
 1. **`proxy-server-nameserver` 是命门**，它专门负责解析节点域名
 2. **`nameserver` 也要一起换**，否则网页解析同样会卡
 3. **`fallback` 里如果有 `tls://8.8.4.4`（853 端口）也要删**，TLS DNS 同样可能被阻断
+
+### GlobalFast / 套壳客户端特别注意
+
+实测 GlobalFast v3.x 的界面里找不到 Override Dns 开关，只改 `shared_preferences.json` 里的
+`overrideDns: true` **并不足以保证生效**。这轮排障中出现了这些现象：
+
+- `config.yaml` 已改成 UDP DNS，但核心仍在连 `doh.pub`（解析到 `1.12.12.12:443`）和阿里 DoH（`223.5.5.5:443`）
+- `profiles\<id>.yaml` 订阅原文里仍保留 DoH；订阅更新会把它写回去
+- 即使把顶层节点从「故障转移」改成直连真实节点，核心仍可能卡在解析阶段，完全不连接节点
+- 打开 `external-controller: 127.0.0.1:9090` 后 9090 也没监听，说明套壳核心实际读取的配置路径可能与界面展示的不是同一个
+
+排查这类客户端时建议：
+
+1. **同时改** `config.yaml` 和 `profiles\*.yaml`，不要只改一个。
+2. 订阅更新后重新检查；这类改动很可能被覆盖，需要再改一次。
+3. 如果改完仍然只有 DoH 连接、没有任何节点连接，优先怀疑客户端缓存 / 内置配置路径，而不是继续换节点。
+4. 用本脚本区分：`doh_blocked` 是 DNS 通道被封；`tunnel_down` 是端口在监听但隧道没建立。
+5. 最省心的兜底：换一个配置路径透明、能直接编辑 `config.yaml` 的客户端，或直接在路由器 / 上层网络放行 DoH。
 
 ## 其他常见结论
 
