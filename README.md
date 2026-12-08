@@ -2,6 +2,11 @@
 
 **代理连不上？先别换机场。九成是 DNS 被掐了。**
 
+<p align="center">
+  <a href="docs/demo.png"><img src="docs/demo.png" alt="修好之后：curl 返回 401" width="100%"></a>
+  <sub>修好之后长这样 —— <code>401</code> 就是成功：请求已经到达 OpenAI，只是没带 API key</sub>
+</p>
+
 一个脚本，把「节点能 ping 通、代理却返回 502」这类问题拆成 7 个可判定的检查项，
 逐项给结论，最后输出一条能直接执行的修复建议。
 
@@ -90,6 +95,30 @@ chmod +x campus-net-doctor.sh
 ```
 
 退出码：`0` 链路正常，`1` 发现问题，`2` 缺少依赖（curl）。
+
+### JSON 输出（便于脚本调用）
+
+```powershell
+# Windows
+$r = .\campus-net-doctor.ps1 -Json | ConvertFrom-Json
+if ($r.verdict.code -ne 'ok') { Write-Warning $r.verdict.title }
+```
+
+```bash
+# macOS / Linux
+./campus-net-doctor.sh --json | jq '.verdict'
+```
+
+`verdict.code` 的取值：
+
+| code | 含义 |
+|---|---|
+| `ok` | 链路正常 |
+| `proxy_not_running` | 代理端口没监听 |
+| `doh_blocked` | DoH 被阻断（本工具最有价值的判定） |
+| `upstream_502` | 上游节点拒绝 |
+| `region_blocked` | 只是地区封锁 |
+| `unknown` | 未匹配到已知问题 |
 
 ## 检查项
 

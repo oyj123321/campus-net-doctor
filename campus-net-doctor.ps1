@@ -28,6 +28,9 @@
 .PARAMETER Timeout
     单项检查超时秒数，默认 8。
 
+.PARAMETER Json
+    以 JSON 输出结果，不打印彩色报告。便于在 CI 或其他脚本里调用。
+
 .EXAMPLE
     .\campus-net-doctor.ps1
 
@@ -36,31 +39,48 @@
 
 .EXAMPLE
     .\campus-net-doctor.ps1 -NodeDomain hka.example.com
+
+.EXAMPLE
+    $r = .\campus-net-doctor.ps1 -Json | ConvertFrom-Json
+    if ($r.verdict.code -ne 'ok') { Write-Warning $r.verdict.title }
 #>
 [CmdletBinding()]
 param(
     [int]$ProxyPort = 0,
     [string]$Target = 'api.openai.com',
     [string]$NodeDomain = '',
-    [int]$Timeout = 8
+    [int]$Timeout = 8,
+    [switch]$Json
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 
+$script:Quiet  = [bool]$Json
 $script:Issues = New-Object System.Collections.ArrayList
 $script:Notes  = New-Object System.Collections.ArrayList
 
 # ------------------------------------------------------------------ 输出
 function Write-Head([string]$t) {
+    if ($script:Quiet) { return }
     Write-Host ''
     Write-Host "--- $t " -ForegroundColor Cyan -NoNewline
     Write-Host ('-' * [Math]::Max(0, 56 - $t.Length)) -ForegroundColor DarkGray
 }
-function Write-Pass([string]$m) { Write-Host '  [OK]   ' -ForegroundColor Green  -NoNewline; Write-Host $m }
-function Write-Fail([string]$m) { Write-Host '  [FAIL] ' -ForegroundColor Red    -NoNewline; Write-Host $m }
-function Write-Warn([string]$m) { Write-Host '  [WARN] ' -ForegroundColor Yellow -NoNewline; Write-Host $m }
+function Write-Pass([string]$m) {
+    if ($script:Quiet) { return }
+    Write-Host '  [OK]   ' -ForegroundColor Green -NoNewline; Write-Host $m
+}
+function Write-Fail([string]$m) {
+    if ($script:Quiet) { return }
+    Write-Host '  [FAIL] ' -ForegroundColor Red -NoNewline; Write-Host $m
+}
+function Write-Warn([string]$m) {
+    if ($script:Quiet) { return }
+    Write-Host '  [WARN] ' -ForegroundColor Yellow -NoNewline; Write-Host $m
+}
 function Write-Row([string]$k, [string]$v) {
+    if ($script:Quiet) { return }
     Write-Host ('  {0,-20}' -f $k) -ForegroundColor DarkGray -NoNewline
     Write-Host $v
 }
@@ -121,10 +141,31 @@ function Test-PortListening([int]$Port) {
 }
 
 # ------------------------------------------------------------------ 开始
-Write-Host ''
-Write-Host '  Campus Net Doctor' -ForegroundColor White
-Write-Host '  代理连不上？先分清是哪一环断的。' -ForegroundColor DarkGray
-Write-Host ('  ' + ('=' * 58)) -ForegroundColor DarkGray
+if (-not $script:Quiet) {
+    Write-Host ''
+    Write-Host '  Campus Net Doctor' -ForegroundColor White
+    Write-Host '  代理连不上？先分清是哪一环断的。' -ForegroundColor DarkGray
+    Write-Host ('  ' + ('=' * 58)) -ForegroundColor DarkGray
+}
+
+$report = [ordered]@{
+    tool       = 'campus-net-doctor'
+    version    = '1.0.0'
+    target     = $Target
+    checkedAt  = (Get-Date).ToString('o')
+    systemProxy = $null
+    proxyPort  = $ProxyPort
+    listening  = $false
+    viaProxy   = $null
+    doh        = @()
+    udpDns     = @()
+    direct     = $null
+    exitIp     = $null
+    nodeDomain = $null
+    notes      = @()
+    issues     = @()
+    verdict    = $null
+}
 
 # ---- 1
 Write-Head '1/7  系统代理配置'
@@ -145,6 +186,8 @@ if ($ProxyPort -eq 0) {
     }
 }
 Write-Row '使用端口' "$ProxyPort"
+$report.systemProxy = $sys
+$report.proxyPort   = $ProxyPort
 
 # ---- 2
 Write-Head '2/7  代理端口监听'
@@ -158,6 +201,7 @@ if ($listening) {
     Write-Fail "端口 $ProxyPort 没有监听 —— 客户端没真正启动，或服务 / 内核没起来"
     [void]$script:Issues.Add("端口 $ProxyPort 未监听")
 }
+$report.listening = $listening
 
 # ---- 3
 Write-Head "3/7  经代理访问 $Target"
@@ -183,6 +227,7 @@ if ($listening) {
 } else {
     Write-Fail '跳过（端口未监听）'
 }
+$report.viaProxy = $viaProxy
 
 # ---- 4
 Write-Head '4/7  DoH 端点可达性（HTTPS 上的 DNS）'
@@ -193,8 +238,10 @@ $dohTargets = @(
 )
 $dohOk = 0
 $dohFail = 0
+$dohResults = @()
 foreach ($d in $dohTargets) {
     $r = Invoke-Status -CurlArgs @('-H', 'accept: application/dns-json', $d.Url) -MaxTime 5
+    $dohResults += [pscustomobject]@{ name = $d.Name; code = $r.Code; time = [math]::Round($r.Time, 3) }
     if ($r.Code -eq '200') {
         Write-Pass ("{0,-16} {1}  {2:N2}s" -f $d.Name, $r.Code, $r.Time)
         $dohOk++
@@ -203,6 +250,7 @@ foreach ($d in $dohTargets) {
         $dohFail++
     }
 }
+$report.doh = $dohResults
 
 # ---- 5
 Write-Head '5/7  普通 UDP DNS 对照'
@@ -210,6 +258,7 @@ $udpTargets = @('223.5.5.5', '119.29.29.29', '114.114.114.114')
 $udpOk = 0
 $udpBest = ''
 $udpBestMs = 99999
+$udpResults = @()
 foreach ($s in $udpTargets) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $ok = $false
@@ -221,6 +270,7 @@ foreach ($s in $udpTargets) {
     }
     $sw.Stop()
     $ms = [int]$sw.ElapsedMilliseconds
+    $udpResults += [pscustomobject]@{ server = $s; ok = $ok; ms = $ms }
     if ($ok) {
         Write-Pass ("{0,-16} {1,5} ms" -f $s, $ms)
         $udpOk++
@@ -229,6 +279,7 @@ foreach ($s in $udpTargets) {
         Write-Fail ("{0,-16} 无响应" -f $s)
     }
 }
+$report.udpDns = $udpResults
 
 # ---- 6
 Write-Head "6/7  直连对照（不走代理访问 $Target）"
@@ -244,6 +295,7 @@ if ($direct.Code -eq '401') {
 } else {
     Write-Warn "直连返回 $($direct.Code)"
 }
+$report.direct = $direct
 
 # ---- 7
 Write-Head '7/7  代理出口 IP'
@@ -252,6 +304,9 @@ if ($listening) {
     if ($body) {
         try {
             $j = $body | ConvertFrom-Json
+            $report.exitIp = [pscustomobject]@{
+                ip = $j.ip; country = $j.country; region = $j.region; org = $j.org
+            }
             Write-Row '出口 IP' $j.ip
             Write-Row '归属'    ("{0} / {1} / {2}" -f $j.country, $j.region, $j.org)
             if ($j.country -eq 'CN') {
@@ -283,13 +338,16 @@ if ($NodeDomain) {
         Write-Fail "系统 DNS 解析不出 $NodeDomain"
         [void]$script:Issues.Add('节点域名解析失败')
     }
+    $report.nodeDomain = [pscustomobject]@{ domain = $NodeDomain; ip = $ip }
 }
 
 # ------------------------------------------------------------------ 结论
-Write-Host ''
-Write-Host ('  ' + ('=' * 58)) -ForegroundColor DarkGray
-Write-Host '  结论' -ForegroundColor White
-Write-Host ''
+if (-not $script:Quiet) {
+    Write-Host ''
+    Write-Host ('  ' + ('=' * 58)) -ForegroundColor DarkGray
+    Write-Host '  结论' -ForegroundColor White
+    Write-Host ''
+}
 
 $title = ''
 $why   = ''
@@ -342,6 +400,27 @@ else {
     $title = '未匹配到已知问题'
     $why   = '各项检查没有命中典型故障模式，请把完整输出贴到 issue 里。'
     $fix   = @('附上系统版本、客户端名称与版本、以及完整输出')
+}
+
+$verdictCode = 'unknown'
+if ($title -eq '链路正常')                  { $verdictCode = 'ok' }
+elseif ($title -eq '代理客户端没有真正启动') { $verdictCode = 'proxy_not_running' }
+elseif ($title -like 'DoH*')                { $verdictCode = 'doh_blocked' }
+elseif ($title -like '上游节点拒绝*')        { $verdictCode = 'upstream_502' }
+elseif ($title -eq '只是地区封锁')           { $verdictCode = 'region_blocked' }
+
+$report.notes   = @($script:Notes)
+$report.issues  = @($script:Issues)
+$report.verdict = [pscustomobject]@{
+    code  = $verdictCode
+    title = $title
+    why   = $why
+    fix   = @($fix)
+}
+
+if ($Json) {
+    $report | ConvertTo-Json -Depth 6
+    if ($verdictCode -eq 'ok') { exit 0 } else { exit 1 }
 }
 
 Write-Host "  >> $title" -ForegroundColor Yellow
