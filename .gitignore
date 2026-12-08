@@ -1,0 +1,15 @@
+# 输出与临时文件
+*.log
+*.tmp
+out/
+report-*.txt
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# 不要提交真实节点信息
+config.yaml
+*.subscription
